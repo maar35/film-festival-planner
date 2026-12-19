@@ -27,8 +27,8 @@ FESTIVAL_YEAR = 2026
 
 DEBUGGING = True
 TRY_AZ_PAGES = False
-ALWAYS_DOWNLOAD = True
-ALWAYS_DOWNLOAD_FILMS = True
+ALWAYS_DOWNLOAD = False
+ALWAYS_DOWNLOAD_FILMS = False
 DISPLAY_ADDED_SCREENING = False
 USE_NEWS_PAGES = True
 
@@ -36,7 +36,7 @@ USE_NEWS_PAGES = True
 FILE_KEEPER = FileKeeper(FESTIVAL, FESTIVAL_YEAR)
 LOCAL_CONFIG = Config(FILE_KEEPER.local_config_file).config
 AZ_PAGE_COUNT = 11
-NEWS_PAGE_COUNT = 1     # Should be 2 but that doesn't work (yet).
+NEWS_PAGE_COUNT = 1     # Should be 2 but that doesn't work. See PAGE_2_THEMES.
 COMBI_DATA_PATH = os.path.join(FILE_KEEPER.plandata_dir, 'combination_data.csv')
 
 # URL information.
@@ -49,9 +49,14 @@ COUNTER = Counter()
 
 # Config items.
 LANGUAGE_BY_TITLE = LOCAL_CONFIG['title_languages']
+SITE_LANGUAGE = LOCAL_CONFIG['site_language']
+PATH_LANGUAGE = LOCAL_CONFIG['path_start_by_language'][SITE_LANGUAGE]
 PAGE_2_THEMES = LOCAL_CONFIG['page_2_themes']
 COLOR_BY_SECTION_ID = LOCAL_CONFIG['section_colors']
 IGNORE_SCREENING_FILMS = LOCAL_CONFIG['ignore_screenings_films']
+URL_BY_COMBI_TITLE = {
+    title: FESTIVAL_HOSTNAME + PATH_LANGUAGE + path for title, path in LOCAL_CONFIG['UrlpathByCombinationTitle'].items()
+}
 
 CATEGORY_BY_STR = {
     'film': CATEGORY_FIELD_FILMS,
@@ -81,9 +86,10 @@ def setup_counters():
     COUNTER.start('duplicate films')
     COUNTER.start('theme urls')
     COUNTER.start('news themes')
-    COUNTER.start('titles found')
+    COUNTER.start('section titles found')
     COUNTER.start('pathways')
     COUNTER.start('sections')
+    COUNTER.start('theme parts')
     COUNTER.start('subsections')
     COUNTER.start('film infos')
     COUNTER.start('meta dicts')
@@ -92,6 +98,7 @@ def setup_counters():
     COUNTER.start('public screening')
     COUNTER.start('ignore screenings')
     COUNTER.start('combinations')
+    COUNTER.start('added combination')
     COUNTER.start('screening parse error')
     COUNTER.start('unexpected sections')
     COUNTER.start('unexpected theme part title')
@@ -117,8 +124,8 @@ def parse_idfa_sites(festival_data):
         comment('Trying new AZ pege(s)')
         load_az_pages(festival_data)
 
-    # comment(f'Parsing combination films.')
-    # get_combination_films(festival_data)
+    comment(f'Parsing combination films.')
+    get_combination_films(festival_data)
 
     comment('Parsing news pages.')
     get_all_theme_parts(festival_data, 'NewsPath', 'news.html')
@@ -153,9 +160,28 @@ def load_az_pages(festival_data):
 
 
 def get_combination_films(festival_data):
-    for title, path in LOCAL_CONFIG['UrlpathByCombinationTitle'].items():
-        url = FESTIVAL_HOSTNAME + path
-        get_film_from_theme_part_page(festival_data, title, url, 'combinations/', use_section_keeper=False)
+    combi_id = 0
+    for combi_title, combi_url in URL_BY_COMBI_TITLE.items():
+        try:
+            _ = festival_data.get_film_by_key(combi_title, combi_url)
+        except KeyError:
+            broadcast(f'Reading combination "{combi_title}".', DEBUG_RECORDER)
+            read_combination_films(festival_data)
+        theme_film_file = FILE_KEEPER.numbered_webdata_file('combi', ++combi_id)
+        url_file = UrlFile(combi_url, theme_film_file, ERROR_COLLECTOR, DEBUG_RECORDER, byte_count=200)
+        comment_at_download = f'Downloading combination film "{combi_title}" data from {combi_url}'
+        download = ALWAYS_DOWNLOAD or ALWAYS_DOWNLOAD_FILMS
+        film_html = url_file.get_text(always_download=download, comment_at_download=comment_at_download)
+        if film_html:
+            theme_str = get_readable_theme_str(combi_url)
+            message = (f'Analysing page of "{combi_title}" from combination "{combi_title}", '
+                       f'parsed from "{theme_film_file}" encoding={url_file.encoding}')
+            broadcast(message, DEBUG_RECORDER)
+            CombinationFilmPageParser(festival_data, theme_str, combi_title, combi_url).feed(film_html)
+
+
+def read_combination_films(festival_data):
+    pass
 
 
 def get_all_theme_parts(festival_data, theme_path_key, target_file):
@@ -201,12 +227,12 @@ def get_films_by_theme(festival_data, theme_urls, theme_str):
                     FilmsFromSectionPageParser(festival_data, theme_url).feed(theme_html)
                 case(_):
                     FilmsFromPathwayPageParser(festival_data, theme_url).feed(theme_html)
+    pass
 
 
 def get_film_from_theme_part_page(festival_data, film_title, film_url, theme_part_url, use_section_keeper=True):
     """Store the sections of a film that was found in the given theme page."""
     # Check if the film is already loaded.
-    film_id = None
     try:
         film = festival_data.get_film_by_key(film_title, film_url)
     except KeyError as e:
@@ -218,8 +244,6 @@ def get_film_from_theme_part_page(festival_data, film_title, film_url, theme_par
     else:
         comment(f'Existing film {film_title}, as expected.')
         film_id = film.film_id
-        # comment(f'Existing film {film_title} not parsed.')
-        # return
 
     # Load the pathway film.
     theme_str = get_readable_theme_str(theme_part_url)
@@ -231,12 +255,10 @@ def get_film_from_theme_part_page(festival_data, film_title, film_url, theme_par
         msg = f'Used SectionsKeeper plus trying to create a new film for title {film_title}'
         broadcast(msg, DEBUG_RECORDER)
         raise ValueError(msg)
-        # film_id = SectionsKeeper.get_new_film_id(film_url)
     else:
         msg = f'Trying to crate a new film for title {film_title}, stopping'
         broadcast(msg, DEBUG_RECORDER)
         raise KeyError(msg)
-        # film_id = festival_data.new_film_id(festival_data.film_key(film_title, film_url)) + 1000
     theme_film_file = FILE_KEEPER.film_webdata_file(film_id)
     url_file = UrlFile(film_url, theme_film_file, ERROR_COLLECTOR, DEBUG_RECORDER, byte_count=200)
     comment_at_download = f'Downloading "{theme_str}" film "{film_title}" data from {film_url}'
@@ -313,6 +335,7 @@ class ThemePartsPageParser(HtmlPageParser):
         page_2_urls = self._add_page_2_themes()
         theme_urls = self.theme_urls + page_2_urls
         get_films_by_theme(self.festival_data, theme_urls, self.theme_str)
+        COUNTER.increase('theme parts')
 
     def handle_starttag(self, tag, attrs):
         super().handle_starttag(tag, attrs)
@@ -361,7 +384,8 @@ class ThemePartsPageParser(HtmlPageParser):
                 _ = SectionsKeeper.add_section_props(self.theme_name)
                 self.theme_name_by_url[self.theme_url] = self.theme_name
                 self._add_section()
-                COUNTER.increase('titles found')
+                COUNTER.increase('section titles found')
+                broadcast(f'FOUND THEME PART TITLE {self.theme_name} ON PAGE', DEBUG_RECORDER)
                 stack.pop()
 
     def _init_theme_part(self):
@@ -390,6 +414,7 @@ class ThemePartsPageParser(HtmlPageParser):
             self.subsection_by_theme_url[subsection_url] = subsection
             subsection_urls.append(subsection_url)
             COUNTER.increase('subsections')
+            broadcast(f'FOUND THEME PART TITLE {self.theme_name} IN CONFIG', DEBUG_RECORDER)
         return subsection_urls
 
 
@@ -575,7 +600,9 @@ class FilmsFromNewsPageParser(HtmlPageParser):
                                       use_section_keeper=False)
 
     def _get_medium_category(self):
-        """Get category from e.g. 'https://festival.idfa.nl/film/4e98a274-4110-4b21-a09f-732759e6ee9f/32-meters/'"""
+        """
+        Get category from e.g. 'https://festival.idfa.nl/en/film/5daea693-ded8-4daa-a857-31355a9f35a7/orgasmagoria/'
+        """
         category_str = self.film_url.split('/')[4]
         return CATEGORY_BY_STR[category_str]
 
@@ -847,8 +874,10 @@ class FilmPageParser(HtmlPageParser):
         DONE = auto()
 
     nl_month_by_name: Dict[str, int] = {'november': 11}
-    path_by_combi_title = LOCAL_CONFIG['UrlpathByCombinationTitle']
-    re_title = re.compile(r'Onderdeel van (.*)')  # "Onderdeel van Shorts: Manufactured Control"
+    re_title_by_language = {
+        'nl': re.compile(r'Onderdeel van (.*)'),    # "Onderdeel van Shorts: Manufactured Control"
+        'en': re.compile(r'Part of (.*)'),          # "Part of Shorts: Manufactured Control"
+    }
 
     def __init__(self, festival_data, theme_str, film_title, film_url, debug_prefix=None):
         debug_prefix = debug_prefix or 'PFP'
@@ -875,6 +904,7 @@ class FilmPageParser(HtmlPageParser):
         self.audience = None
         self.subtitles = None
         self.qa = None
+        self.sold_out = None
         self.combi_program = None
         self.combi_props = None
         self.screening = None
@@ -888,7 +918,7 @@ class FilmPageParser(HtmlPageParser):
 
         comment('Add the sections found to the sections keeper.')
         sections = self.film_property_by_label['sections'] if self.film_property_by_label else []
-        print(f'{", ".join([s for s in sections]) if sections else["No sections found"]}')
+        print(f'{", ".join([s for s in sections]) if sections else ["No sections found"]}')
         DEBUG_RECORDER.add(f'{len(sections)} SECTIONS: {sections or "None"}')
         for section_title in self.film_property_by_label['sections']:
             _ = SectionsKeeper.add_section_props(section_title)
@@ -918,6 +948,8 @@ class FilmPageParser(HtmlPageParser):
                 stack.push(state.IN_DATE)
             case [state.AFTER_DATE, 'div', a] if a and a[0] == ('variant', '5'):
                 stack.push(state.IN_AUDIENCE)
+            case [state.AFTER_DATE, 'div', a] if a and a[0] == ('class', 'enmft8s0 css-15x4nzq-Body'):
+                stack.push(state.IN_COMBINATION_PROGRAM)
             case [state.AFTER_DATE, 'span', _]:
                 stack.change(state.IN_TIME)
             case [state.AFTER_LOCATION, 'button', _]:
@@ -1023,6 +1055,8 @@ class FilmPageParser(HtmlPageParser):
             case state.IN_SCREENING_PROPS if 'subtitle' in data:
                 self.subtitles = data.strip()
                 self.print_debug('assigned subtitles', f'{self.subtitles=}')
+            case state.IN_TICKET_BUTTON if data == 'Sold out':
+                self.sold_out = True
 
     def add_article_text(self, data):
         if not data.startswith('.css'):
@@ -1051,9 +1085,10 @@ class FilmPageParser(HtmlPageParser):
             self.subsection = self.festival_data.get_subsection(self.section_title, self.section_url, section)
             self.film.subsection = self.subsection if self.subsection else self.film.subsection
 
-    def _get_medium_category(self):
+    def _get_medium_category(self, url=None):
         """Get category from e.g. ''https://festival.idfa.nl/en/film/45793ccc-02d5-4bda-92aa-1e09aff38f56/absences/''"""
-        category_str = self.film_url.split('/')[4]
+        url = url or self.film.url
+        category_str = url.split('/')[4]
         return CATEGORY_BY_STR[category_str]
 
     def _get_audience(self, data):
@@ -1063,7 +1098,6 @@ class FilmPageParser(HtmlPageParser):
 
     def _add_film(self):
         self.film = self.festival_data.add_film(self.film_title, self.film_url)
-        # self.film = self.festival_data.create_film(self.film_title, self.film_url)
         if self.film is None:
             ERROR_COLLECTOR.add("Couldn't create film", f'{self.film_title}, {self.film_url}')
         else:
@@ -1111,6 +1145,7 @@ class FilmPageParser(HtmlPageParser):
                                        qa=self.qa,
                                        audience=self.audience,
                                        subtitles=self.subtitles,
+                                       sold_out=self.sold_out,
                                        combi_program=self.combi_program
                                        )
         self.add_screening(self.screening, DISPLAY_ADDED_SCREENING)
@@ -1132,6 +1167,7 @@ class FilmPageParser(HtmlPageParser):
         self.audience = None
         self.subtitles = ''
         self.qa = None
+        self.sold_out = None
         self.combi_program = None
         self.combi_props = None
         self.screening = None
@@ -1182,29 +1218,37 @@ class FilmPageParser(HtmlPageParser):
         self.start_dt, self.end_dt = self.get_screening_date_times(self.start_date, start_time, end_time)
 
     def _handle_combination_data(self, data):
-        # Find a combination title in the data.
-        m = self.re_title.match(data)
-        combi_title = m.group(1) if m else None
-        if combi_title:
-            COUNTER.increase('combinations')
+        if self.audience == AUDIENCE_PUBLIC:
+            # Find a combination title in the data.
+            m = self.re_title_by_language['en'].match(data)
+            combi_title = m.group(1) if m else None
+            if combi_title:
+                COUNTER.increase('combinations')
 
-        # Try to get a combination URL.
-        try:
-            combi_url = FESTIVAL_HOSTNAME + self.path_by_combi_title[combi_title]
-        except KeyError:
-            combi_url = None
+            # Try to get a combination URL.
+            try:
+                combi_url = URL_BY_COMBI_TITLE[combi_title]
+            except KeyError:
+                combi_url = None
 
-        self.combi_props = {
-            'film_id': self.film.film_id,
-            'screening_str': None,
-            'combination_data': combi_title,
-            'combination_url': combi_url,
-        }
+            self.combi_props = {
+                'film_id': self.film.film_id,
+                'screening_str': None,
+                'combination_data': combi_title,
+                'combination_url': combi_url,
+            }
 
-        # Get the combination program if possible and add it to the set of combination programs.
-        if combi_url:
-            combi_program = self.festival_data.get_film_by_key(combi_title, combi_url)
-            self.combination_films.add(combi_program)
+            # Get the combination program if possible and add it to the set of combination programs.
+            if combi_url:
+                try:
+                    combi_program = self.festival_data.get_film_by_key(combi_title, combi_url)
+                except KeyError as e:
+                    broadcast(f'{e} - creating new film.', DEBUG_RECORDER)
+                    kwargs = {'medium_category': self._get_medium_category(combi_url)}
+                    combi_program = self.festival_data.add_film(combi_title, combi_url, **kwargs)
+                self.combination_films.add(combi_program)
+        else:
+            broadcast(f'Screening with audience {self.audience} skipped while searching combi', DEBUG_RECORDER)
 
     def _add_combinations(self):
         for combi_program in self.combination_films:
@@ -1216,6 +1260,7 @@ class FilmPageParser(HtmlPageParser):
 
             # Set the combination program of this film.
             self.film_info.combination_films.append(combi_program)
+            COUNTER.increase('added combination')
 
     def _set_idfa_screen(self, data):
         if data.startswith('.css'):
@@ -1229,13 +1274,6 @@ class FilmPageParser(HtmlPageParser):
         splitter = LocationSplitter.split_location
         self.screen = get_screen_from_parse_name(self.festival_data, screen_parse_name, splitter)
         return True
-
-    def _added_screening(self, data):
-        can_add = self._set_idfa_screen(data)
-        if can_add:
-            DEBUG_RECORDER.add(f'SCREEN: {data=}, {self.screen=}')
-            self._add_screening()
-        return can_add
 
 
 def get_duration(film_property_by_label):
@@ -1266,16 +1304,18 @@ class CombinationFilmPageParser(FilmPageParser):
                 stack.change(state.NEAR_ARTICLE)
             case [state.IN_ARTICLE, 'p', a] if a and a[0][0] == 'index':
                 stack.push(state.IN_PARAGRAPH)
+            case [state.AWAITING_SCREENINGS, 'div', a] if a and a[0] == ('variant', '3'):
+                stack.push(state.IN_SUB_HEADER)
             case [state.AWAITING_SCREENINGS, 'article', _]:
                 stack.push(state.IN_SCREENING)
             case [state.IN_SCREENING, 'div', a] if a and a[0] == ('variant', '4'):
                 stack.push(state.IN_DATE)
-            case [state.AWAITING_TIME, 'div', a] if a and a[0][1] == 'ey43j5h0 css-1cky3te-Body-Body':
-                stack.push(state.IN_COMBINATION_PROGRAM)
             case [state.AWAITING_TIME, 'span', _]:
                 stack.change(state.IN_TIME)
-            # case [state.AWAITING_SCREENINGS, 'div', a] if a and a[0] == ('variant', '3'):
-            #     stack.push(state.IN_SUB_HEADER)
+            case [state.AFTER_LOCATION | state.IN_SCREENINGS, 'button', _]:
+                stack.change(state.IN_TICKET_BUTTON)
+            case [state.BETWEEN_BUTTONS, 'button', _]:
+                stack.change(state.IN_CALENDAR_BUTTON)
 
     def handle_endtag(self, tag):
         HtmlPageParser.handle_endtag(self, tag)
@@ -1299,6 +1339,12 @@ class CombinationFilmPageParser(FilmPageParser):
                 stack.pop()
             case [state.IN_TIME, 'span']:
                 stack.change(state.IN_LOCATION)
+            case [state.IN_TICKET_BUTTON, 'button']:
+                stack.change(state.BETWEEN_BUTTONS)
+            case [state.IN_CALENDAR_BUTTON, 'button']:
+                self.print_debug('Passed calendar button.', f'Stack is:\n{str(stack)}\n')
+                stack.pop()
+                stack.pop()
 
     def handle_data(self, data):
         HtmlPageParser.handle_data(self, data)
@@ -1315,13 +1361,18 @@ class CombinationFilmPageParser(FilmPageParser):
             case state.IN_TIME:
                 self._set_screening_times(data)
             case state.IN_LOCATION:
-                if self._added_screening(data):
-                    stack.pop(2)  # Pop stack twice to get back to "AWAITING_SCREENINGS".
+                if not self._set_idfa_screen(data):
+                    raise ValueError(f'could not make a screen from "{data}"')
+                DEBUG_RECORDER.add(f'SCREEN: {data=}, {self.screen=}')
+                stack.change(state.AFTER_LOCATION)
+            case state.IN_TICKET_BUTTON if data == 'Sold out':
+                self.sold_out = True
             case state.IN_SUB_HEADER:
-                if data == 'Tickets & Tijden':
-                    stack.pop()
-                else:
-                    self._add_combinations()
+                self.print_debug('Found sub-header.', f'Stack is:\n{str(stack)}\n')
+                stack.pop()
+                if data == 'Composition':
+                    self.audience = AUDIENCE_PUBLIC
+                    self._add_screening()
                     stack.change(state.DONE)
 
 
@@ -1395,18 +1446,12 @@ class SectionsKeeper:
     film_id = 0
 
     @classmethod
-    def get_new_film_id(cls, film_url):
-        msg = f'Trying to create film_id {cls.film_id + 1} without library tools - {film_url}'
-        raise RuntimeError(msg)
-        # cls.film_id += 1
-        # return cls.film_id
-
-    @classmethod
     def add_section_props(cls, section_title):
         if section_title in cls.section_titles:
             return False
         cls.section_titles.add(section_title)
-        COUNTER.increase('sections')
+        COUNTER.start('sections')
+        COUNTER.increase('sections', increment=len(cls.section_titles))
         return True
 
 
@@ -1415,9 +1460,9 @@ class IdfaScreening(Screening):
     re_colon_screen = re.compile(r'^(?P<theater>.*?):\s+(?P<room>.+)$')
 
     def __init__(self, film, screen, start_datetime, end_datetime, qa='', extra='',
-                 audience=None, combi_program=None, subtitles=''):
+                 audience=None, combi_program=None, subtitles='', sold_out=None):
         super().__init__(film, screen, start_datetime, end_datetime, qa or '', extra, audience,
-                         combination_program=combi_program, subtitles=subtitles)
+                         combination_program=combi_program, subtitles=subtitles, sold_out=sold_out)
 
     @classmethod
     def get_idfa_screen(cls, festival_data, data):
