@@ -31,6 +31,7 @@ ALWAYS_DOWNLOAD = False
 ALWAYS_DOWNLOAD_FILMS = False
 DISPLAY_ADDED_SCREENING = False
 USE_NEWS_PAGES = True
+SLEEP_SECS = 2
 
 # Files.
 FILE_KEEPER = FileKeeper(FESTIVAL, FESTIVAL_YEAR)
@@ -64,6 +65,13 @@ CATEGORY_BY_STR = {
     'event': CATEGORY_FIELD_EVENTS,
 }
 
+DAY_MONTH_INDICES_BY_LANGUAGE = {
+    ('nl', 'day'): 1,  # 'ma 17 november'
+    ('nl', 'month'): 2,
+    ('en', 'day'): 2,  # 'Fri, november 13'
+    ('en', 'month'): 1,
+}
+
 
 def main():
     # Initialize a festival data object.
@@ -87,7 +95,6 @@ def setup_counters():
     COUNTER.start('theme urls')
     COUNTER.start('news themes')
     COUNTER.start('section titles found')
-    COUNTER.start('pathways')
     COUNTER.start('sections')
     COUNTER.start('theme parts')
     COUNTER.start('subsections')
@@ -130,15 +137,16 @@ def parse_idfa_sites(festival_data):
     comment('Parsing news pages.')
     get_all_theme_parts(festival_data, 'NewsPath', 'news.html')
 
-    # comment('Parsing section pages.')
-    # get_theme_parts(festival_data, 'SectionsPath', 'sections.html')
-    #
-    # comment('Parsing pathway pages.')
-    # get_theme_parts(festival_data, 'PathwaysPath', 'pathways.html')
+    if not USE_NEWS_PAGES:
+        comment('Parsing section pages.')
+        get_theme_parts(festival_data, 'SectionsPath', 'sections.html')
 
-    # comment(f'Write combination data to {COMBI_DATA_PATH}.')
-    # CombinationsKeeper.write_combination_data(festival_data)
-    # print(f'{len(CombinationsKeeper.combination_props_list)} combination date records written.')
+        comment('Parsing pathway pages.')
+        get_theme_parts(festival_data, 'PathwaysPath', 'pathways.html')
+
+        comment(f'Write combination data to {COMBI_DATA_PATH}.')
+        CombinationsKeeper.write_combination_data(festival_data)
+        print(f'{len(CombinationsKeeper.combination_props_list)} combination date records written.')
 
     comment(f'Done parsing {FESTIVAL}{FESTIVAL_YEAR} pages.')
 
@@ -202,7 +210,7 @@ def get_theme_parts(festival_data, theme_path, target_file_, page_nr):
     url_file = UrlFile(theme_url, target_file, ERROR_COLLECTOR, DEBUG_RECORDER, byte_count=200)
     comment_ = f'Downloading "{theme_str}" theme from {theme_url}'
     if page_nr > 1:
-        sleep_secs = 2
+        sleep_secs = SLEEP_SECS
         comment(f'Sleeping {sleep_secs} seconds')
     theme_html = url_file.get_text(always_download=ALWAYS_DOWNLOAD, comment_at_download=comment_, sleep_secs=sleep_secs)
     if theme_html:
@@ -240,7 +248,7 @@ def get_film_from_theme_part_page(festival_data, film_title, film_url, theme_par
         raise KeyError(f'{e} - new film')
     except ValueError as e:
         broadcast('Known film not yet parsed.', DEBUG_RECORDER)
-        raise ValueError(f'{e} - Unparsed know film')
+        raise ValueError(f'{e} - Unparsed known film')
     else:
         comment(f'Existing film {film_title}, as expected.')
         film_id = film.film_id
@@ -467,7 +475,7 @@ class ThemesFromNewsPageParser(HtmlPageParser):
 
 
 class FilmsFromNewsPageParser(HtmlPageParser):
-    """Laad the films from given pathway URL. Find the sections in each film."""
+    """Load the films from given news URL. Find the sections in each film."""
     class NewsFilmsParseState(Enum):
         IDLE = auto()
         AWAITING_SECTION_TITLE = auto()
@@ -624,7 +632,7 @@ class FilmsFromNewsPageParser(HtmlPageParser):
             # Get the film info.
             self._add_film_info()
 
-            # Get even more info, e.h. screenings.
+            # Get even more info, e.g. screenings.
             self._read_film()
 
     def _add_film_info(self):
@@ -1008,10 +1016,8 @@ class FilmPageParser(HtmlPageParser):
             case [state.IN_TIME, 'span']:
                 stack.change(state.IN_LOCATION)
             case [state.SKIP_GRAPHICS, 'svg']:
-                # self.print_debug('Done skipping graphics.', f'Stack is:\n{str(stack)}\n')
                 stack.change(state.IN_SCREENING_PROPS)
             case [state.IN_TICKET_BUTTON, 'button']:
-                # self.print_debug('Done parsing a screening.', f'Stack is:\n{str(stack)}\n')
                 stack.change(state.BETWEEN_BUTTONS)
             case [state.IN_CALENDAR_BUTTON, 'button']:
                 self.print_debug('Passed calendar button.', f'Stack is:\n{str(stack)}\n')
@@ -1178,13 +1184,12 @@ class FilmPageParser(HtmlPageParser):
 
     def _set_screening_date(self, data):
         """Parse screening date, which is formatted different per language. See also `set_nl_url()` in MTMF"""
-        parts = data.split()  # 'Fri, november 13'
-        # parts = data.split()  # 'ma 17 november'
+        day_index = DAY_MONTH_INDICES_BY_LANGUAGE[SITE_LANGUAGE, 'day']
+        month_index = DAY_MONTH_INDICES_BY_LANGUAGE[SITE_LANGUAGE, 'month']
+        parts = data.split()
         try:
-            day = int(parts[2])
-            month = int(self.nl_month_by_name[parts[1]])
-            # day = int(parts[1])
-            # month = int(self.nl_month_by_name[parts[2]])
+            day = int(parts[day_index])
+            month = int(self.nl_month_by_name[parts[month_index]])
         except ValueError:
             screen = self._set_idfa_screen(data)
             if screen:
@@ -1205,7 +1210,6 @@ class FilmPageParser(HtmlPageParser):
         times = data.split(' – ')     # '15:30 – 17:40' or '19:30 – 21:08'
         if len(times) == 1:
             times = data.split(' – ')
-        # times = data.split('–')     # '17.15–18.48' or '18-11-2025, 21.45 – 19-11-2025, 00.08'
 
         start_time_str = _time(times[0])
         start_hour, start_minute = start_time_str.split(':')
@@ -1220,7 +1224,7 @@ class FilmPageParser(HtmlPageParser):
     def _handle_combination_data(self, data):
         if self.audience == AUDIENCE_PUBLIC:
             # Find a combination title in the data.
-            m = self.re_title_by_language['en'].match(data)
+            m = self.re_title_by_language[SITE_LANGUAGE].match(data)
             combi_title = m.group(1) if m else None
             if combi_title:
                 COUNTER.increase('combinations')
