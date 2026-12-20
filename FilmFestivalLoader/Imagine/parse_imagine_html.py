@@ -20,7 +20,7 @@ from Shared.web_tools import UrlFile
 DOWNLOAD_WORKS = True       # Python html reader gets "certificate not found", used curl instead.
 TICKETS_AVAILABLE = False
 FILE_BY_URL = {}
-ALWAYS_DOWNLOAD = False
+ALWAYS_DOWNLOAD = True
 DISPLAY_ADDED_SCREENING = False
 SORTING_FROM_SITE = False
 
