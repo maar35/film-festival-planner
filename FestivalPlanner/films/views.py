@@ -558,23 +558,26 @@ class FilmDetailView(LoginRequiredMixin, DetailView):
     submit_name_prefix = 'results_'
     unexpected_error = ''
 
-    def dispatch(self, request, *args, **kwargs):
-        response = super().dispatch(request, *args, **kwargs)
+    def get(self, request, *args, **kwargs):
         ScreeningStatusGetter.handle_screening_get_request(request)
-
-        if request.method == 'POST':
-            submitted_name = list(request.POST.keys())[-1]
-            session = self.request.session
-            if submitted_name is not None:
-                film_pk, rating_value = get_data_from_submit(self.submit_name_prefix, submitted_name)
-                film = Film.films.get(id=film_pk)
-                PickRating.update_rating(session, film, current_fan(session), rating_value)
-                return HttpResponseRedirect(reverse('films:details', args=(film_pk,)))
-            else:
-                self.unexpected_error = "Can't identify submit widget."
-
+        response = super().get(request, *args, **kwargs)
         unset_log(request.session)
         return response
+
+    def post(self, request, *args, **kwargs):
+        submitted_name = next(
+            (key for key in reversed(request.POST.keys()) if key.startswith(self.submit_name_prefix)),
+            None,
+        )
+        if submitted_name is not None:
+            film_pk, rating_value = get_data_from_submit(self.submit_name_prefix, submitted_name)
+            film = Film.films.get(id=film_pk)
+            session = self.request.session
+            PickRating.update_rating(session, film, current_fan(session), rating_value)
+            return HttpResponseRedirect(reverse('films:details', args=(film_pk,)))
+
+        self.unexpected_error = "Can't identify submit widget."
+        return self.get(request, *args, **kwargs)
 
     def get_context_data(self, **kwargs):
         super_context = super().get_context_data(**kwargs)

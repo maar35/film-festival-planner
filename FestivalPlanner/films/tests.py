@@ -660,7 +660,8 @@ class FilmDetailsViewTests(ViewsTestCase):
 
         # Act.
         get_response = self.client.get(reverse('films:details', args=[film.id]))
-        post_response = self.client.post(reverse('films:details', args=[film.id]), data=post_data)
+        with self.assertNoLogs('django.request', level='WARNING'):
+            post_response = self.client.post(reverse('films:details', args=[film.id]), data=post_data)
         redirect_response = self.client.get(post_response.url)
 
         # Assert.
@@ -673,6 +674,46 @@ class FilmDetailsViewTests(ViewsTestCase):
         self.assertContains(redirect_response, self.admin_fan.name)
         self.assert_fan_row(fan, UNRATED_STR, redirect_response)
         self.assert_fan_row(self.admin_fan, UNRATED_STR, redirect_response, fan_is_current=False)
+
+    def test_post_rating_without_login_redirects_to_login(self):
+        """
+        Posting a rating to the film detail view without login redirects to the login page.
+        """
+        # Arrange.
+        self.client.logout()
+        film = create_film(film_id=1998, title='Unauthenticated Rating Attempt', minutes=90)
+        rating_value = FilmFanFilmRating.Rating.GOOD
+        _ = create_rating(film, self.regular_fan, rating=rating_value)
+        post_data = {
+            f'{FilmDetailView.submit_name_prefix}{film.id}_{FilmFanFilmRating.Rating.UNRATED}': ['fan_rating']
+        }
+
+        # Act.
+        with self.assertNoLogs('django.request', level='WARNING'):
+            post_response = self.client.post(reverse('films:details', args=[film.id]), data=post_data)
+
+        # Assert.
+        self.assertEqual(post_response.status_code, HTTPStatus.FOUND)
+        self.assertIn(reverse('authentication:login'), post_response.url)
+        rating = FilmFanFilmRating.film_ratings.get(film=film, film_fan=self.regular_fan)
+        self.assertEqual(rating.rating, rating_value)
+
+    def test_post_without_submit_widget_does_not_return_405(self):
+        """
+        Posting to the film detail view without a rating submit widget returns 200 OK
+        with an error message instead of 405 Method Not Allowed.
+        """
+        # Arrange.
+        _ = self.get_regular_fan_request()
+        film = create_film(film_id=1997, title='Missing Submit Widget', minutes=90)
+
+        # Act.
+        with self.assertNoLogs('django.request', level='WARNING'):
+            post_response = self.client.post(reverse('films:details', args=[film.id]), data={})
+
+        # Assert.
+        self.assertEqual(post_response.status_code, HTTPStatus.OK)
+        self.assertEqual(post_response.context['unexpected_error'], "Can't identify submit widget.")
 
     def test_details_of_screened_film_display_combination(self):
         """
